@@ -16,7 +16,8 @@ com.gizmodata.quack.jdbc
 ├── type/         LogicalType, LogicalTypeId, PhysicalType, ExtraTypeInfo, codec, TypeFields
 ├── message/      MessageType, MessageHeader, QuackMessage (sealed), MessageCodec,
 │                 DataChunk, DecodedVector, VectorCodec, MessageFields, ChunkFields
-├── transport/    QuackUri (URL parser), QuackHttpTransport (java.net.http)
+├── transport/    QuackUri (URL parser), QuackHttpTransport (java.net.http),
+│                 ConnectionAffinity (balancer cookies + X-Quack-Connection-Id)
 ├── sql/          QuackDriver, QuackConnection, QuackStatement,
 │                 QuackPreparedStatement, QuackResultSet,
 │                 QuackResultSetMetaData, QuackDatabaseMetaData,

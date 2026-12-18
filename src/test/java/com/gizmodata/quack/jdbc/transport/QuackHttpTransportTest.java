@@ -195,6 +195,64 @@ class QuackHttpTransportTest {
     }
 
     @Test
+    void balancerCookiesAndConnectionIdFollowTheConnectionAfterItsFirstRequest() throws Exception {
+        java.util.List<com.sun.net.httpserver.Headers> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(
+                new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        AtomicInteger hits = new AtomicInteger();
+        server.createContext("/quack", (HttpExchange exchange) -> {
+            seen.add(exchange.getRequestHeaders());
+            if (seen.size() == 1) {
+                exchange.getResponseHeaders().add("Set-Cookie", "AWSALB=replica-2; Path=/; HttpOnly");
+            }
+            if (seen.size() == 3) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().add("Set-Cookie", "AWSALB=replica-2-again; Path=/");
+                exchange.getResponseHeaders().add("EXCEPTION_WHAT", "boom");
+                exchange.sendResponseHeaders(503, -1);
+                exchange.close();
+                return;
+            }
+            handler(hits).handle(exchange);
+        });
+        server.setExecutor(null);
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            java.util.Properties props = new java.util.Properties();
+            props.setProperty("httpHeader.Cookie", "tenant=acme");
+            QuackHttpTransport transport = QuackHttpTransport.from(
+                    QuackUri.parse("jdbc:quack://127.0.0.1:" + port, props));
+
+            transport.send(new QuackMessage.ConnectionRequest(
+                    MessageHeader.of(MessageType.CONNECTION_REQUEST).withClientQueryId(1),
+                    java.util.Optional.empty(), java.util.Optional.empty(), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.empty(), java.util.Optional.empty(),
+                    java.util.Optional.empty()));
+            MessageHeader bound = MessageHeader.of(MessageType.PREPARE_REQUEST)
+                    .withConnectionId("conn-42").withClientQueryId(2);
+            transport.send(new QuackMessage.PrepareRequest(bound, "SELECT 1"));
+            assertThrows(QuackException.class, () -> transport.send(new QuackMessage.PrepareRequest(bound, "SELECT 2")));
+            transport.send(new QuackMessage.HeartbeatRequest(
+                    MessageHeader.of(MessageType.HEARTBEAT_REQUEST).withConnectionId("conn-42").withClientQueryId(3)));
+
+            assertEquals(4, seen.size());
+            assertEquals("tenant=acme", seen.get(0).getFirst("Cookie"), "first request: only the static cookie");
+            assertEquals(null, seen.get(0).getFirst(ConnectionAffinity.CONNECTION_ID_HEADER),
+                    "first request: no connection id yet, so the balancer places it freely");
+            assertEquals("tenant=acme; AWSALB=replica-2", seen.get(1).getFirst("Cookie"));
+            assertEquals("conn-42", seen.get(1).getFirst(ConnectionAffinity.CONNECTION_ID_HEADER));
+            assertEquals("tenant=acme; AWSALB=replica-2-again", seen.get(3).getFirst("Cookie"),
+                    "a Set-Cookie on a failed response is still absorbed");
+            assertEquals("conn-42", seen.get(3).getFirst(ConnectionAffinity.CONNECTION_ID_HEADER),
+                    "heartbeats carry the affinity too");
+            assertEquals(1, seen.get(3).get("Cookie").size(), "one merged Cookie header, not two");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void non2xxStatusSurfacesExceptionWhatHeader() throws Exception {
         String serverError = "{\"exception_type\":\"Serialization\","
                 + "\"exception_message\":\"Failed to deserialize: field id mismatch\"}";

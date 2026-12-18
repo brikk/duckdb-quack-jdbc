@@ -233,6 +233,28 @@ Ordinary query errors and legacy errors without the flag do not invalidate
 the session. The original `QuackServerException` (retained in the JDBC cause chain)
 retains `getExceptionType()`, `getExtraInfo()`, and `mustInvalidate()`.
 
+### Load-balancer affinity in 0.15.0
+
+A Quack session lives on one server process, so behind a balancer with several
+replicas every request of a connection must reach the replica that answered
+its `CONNECTION_REQUEST`. The driver keeps that affinity itself:
+
+- Cookies the balancer sets (`Set-Cookie`, on any response status) are stored
+  per connection and returned in `Cookie` on every later request, including
+  FETCH, SEND_DATA, heartbeats, CANCEL and DISCONNECT. Covers ALB, Azure
+  Container Apps, Cloud Run and similar cookie-based stickiness.
+- `X-Quack-Connection-Id: <id>` is sent once the id is known, for proxies that
+  hash on a header.
+
+The first request of a connection carries neither, so new connections are
+placed freely. The jar is never shared between connections or persisted, and
+honors a cookie's own Max-Age/Expires (at most 20 cookies, 4 KiB each). A static
+`httpHeader.Cookie` is merged in; a balancer cookie of the same name wins. The
+same behavior is proposed for DuckDB's own Quack client in
+[duckdb-quack#297](https://github.com/duckdb/duckdb-quack/pull/297). A custom
+`HttpClient` with its own `CookieHandler` would send its cookies in addition;
+leave cookie handling to the driver.
+
 ### Safer address fallback in 0.13.1
 
 Plain HTTP tries another resolved address only after a genuine connection failure

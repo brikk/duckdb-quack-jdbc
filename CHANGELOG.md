@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Load-balancer affinity per connection: the HTTP transport stores the cookies a
+  balancer sets (`Set-Cookie`, on any response status) and returns them in
+  `Cookie` on every later request of that connection, and sends
+  `X-Quack-Connection-Id` once the id is known. The first request carries
+  neither. The jar is per transport, never persisted, honors Max-Age/Expires,
+  holds at most 20 cookies of 4 KiB, and merges a static `httpHeader.Cookie`
+  with balancer values winning. Mirrors the behavior proposed for DuckDB's own
+  client in duckdb-quack#297; no server change is needed.
+
 ## [0.14.1] — 2026-11-20
 
 Verification-only release: no production class changes from 0.14.0.

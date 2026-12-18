@@ -44,6 +44,11 @@ import java.util.Optional;
  *
  * <p>HTTPS endpoints keep the original hostname. Replacing the URI host
  * with a resolved IP address breaks TLS SNI and hostname verification.
+ *
+ * <p>Behind a load balancer with several replicas, every request of a
+ * connection after the first carries the cookies the balancer set and an
+ * {@code X-Quack-Connection-Id} header, so the whole session stays on the
+ * replica that holds its state (see {@link ConnectionAffinity}).
  */
 public final class QuackHttpTransport implements QuackTransport {
 
@@ -57,6 +62,7 @@ public final class QuackHttpTransport implements QuackTransport {
     private final Duration requestTimeout;
     private final Map<String, String> extraHeaders;
     private final DecodeLimits decodeLimits;
+    private final ConnectionAffinity affinity = new ConnectionAffinity();
     private volatile long protocolVersion = QuackConstants.QUACK_VERSION;
 
     public QuackHttpTransport(URI endpoint) {
@@ -116,6 +122,8 @@ public final class QuackHttpTransport implements QuackTransport {
 
         URI[] attempts = endpointCandidates();
         if (control && attempts.length > 1) attempts = Arrays.copyOf(attempts, 1);
+        String cookie = affinity.cookieHeader(staticCookieHeader(), System.currentTimeMillis());
+        Optional<String> connectionId = request.header().connectionId();
         IOException lastFailure = null;
         for (URI attempt : attempts) {
             HttpRequest.Builder builder = HttpRequest.newBuilder(attempt)
@@ -130,6 +138,8 @@ public final class QuackHttpTransport implements QuackTransport {
                     throw new QuackException("Invalid or restricted HTTP header in extra headers");
                 }
             }
+            if (cookie != null) builder.setHeader("Cookie", cookie);
+            connectionId.ifPresent(id -> builder.setHeader(ConnectionAffinity.CONNECTION_ID_HEADER, id));
             HttpRequest httpRequest = builder
                     .header("Content-Type", QuackConstants.DUCKDB_MIME_TYPE)
                     .header("Accept", QuackConstants.DUCKDB_MIME_TYPE)
@@ -151,6 +161,7 @@ public final class QuackHttpTransport implements QuackTransport {
                 throw new QuackException("Quack HTTP request was interrupted", e);
             }
 
+            affinity.absorb(response.headers().allValues("Set-Cookie"), System.currentTimeMillis());
             // A response means the POST may have executed. Body failures must
             // never enter the connect-only address fallback above.
             try (InputStream responseBody = response.body()) {
@@ -182,6 +193,13 @@ public final class QuackHttpTransport implements QuackTransport {
         }
 
         throw new QuackException(buildExhaustedMessage(attempts, lastFailure), lastFailure);
+    }
+
+    private String staticCookieHeader() {
+        for (Map.Entry<String, String> header : extraHeaders.entrySet()) {
+            if ("Cookie".equalsIgnoreCase(header.getKey())) return header.getValue();
+        }
+        return null;
     }
 
     private byte[] readResponseBody(InputStream body) throws IOException {
